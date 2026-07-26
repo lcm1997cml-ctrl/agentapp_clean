@@ -1,6 +1,7 @@
 import {
   View, Text, StyleSheet, SafeAreaView, ScrollView,
-  TouchableOpacity, ActivityIndicator,
+  TouchableOpacity, ActivityIndicator, Modal, TextInput,
+  KeyboardAvoidingView, Platform,
 } from 'react-native';
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'expo-router';
@@ -8,7 +9,22 @@ import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../../lib/supabase';
 import { useAuthStore } from '../../stores/authStore';
 import type { Client, FollowUp } from '../../types/client';
-import { STAGE_LABELS, STAGE_COLORS } from '../../types/client';
+import { STAGE_LABELS } from '../../types/client';
+
+// ── Design tokens ─────────────────────────────────────────────
+const C = {
+  bg: '#F5F0E8',
+  paper: '#FFFFFF',
+  border: '#E2DDD5',
+  ink: '#172228',
+  muted: '#6F7C7D',
+  primary: '#1B3A2D',
+  mint: '#C8E6C9',
+  lime: '#D4E157',
+  orange: '#F29B62',
+  dark: '#123D37',
+  danger: '#EF4444',
+};
 
 // ── Helpers ───────────────────────────────────────────────────
 
@@ -19,102 +35,158 @@ function greeting(): string {
   return '晚上好';
 }
 
+function todayStr(): string {
+  return new Date().toISOString().split('T')[0];
+}
+
+function weekStart(): string {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); // Monday
+  return d.toISOString();
+}
+
+function weekEnd(): string {
+  const d = new Date(weekStart());
+  d.setDate(d.getDate() + 7);
+  return d.toISOString();
+}
+
+function formatDate(): string {
+  return new Date().toLocaleDateString('zh-HK', {
+    month: 'long', day: 'numeric', weekday: 'short',
+  });
+}
+
+function dueLabel(iso: string): string {
+  const diff = new Date(iso).getTime() - Date.now();
+  const days = Math.ceil(diff / 86_400_000);
+  if (days < 0) return `逾期 ${Math.abs(days)} 日`;
+  if (days === 0) return '今日';
+  if (days === 1) return '明日';
+  return `${days} 日後`;
+}
+
+function isOverdue(iso: string) {
+  return new Date(iso) < new Date();
+}
+
 function relativeTime(iso?: string): string {
-  if (!iso) return '未有聯絡';
-  const diff = Date.now() - new Date(iso).getTime();
-  const days = Math.floor(diff / 86_400_000);
+  if (!iso) return '未聯絡';
+  const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000);
   if (days === 0) return '今日';
   if (days === 1) return '昨日';
   if (days < 7) return `${days} 日前`;
   return `${Math.floor(days / 7)} 週前`;
 }
 
-function formatDueAt(iso: string): string {
-  const d = new Date(iso);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const due = new Date(d);
-  due.setHours(0, 0, 0, 0);
-  const diff = Math.round((due.getTime() - today.getTime()) / 86_400_000);
-  if (diff < 0) return `逾期 ${Math.abs(diff)} 日`;
-  if (diff === 0) return '今日';
-  if (diff === 1) return '明日';
-  return `${diff} 日後`;
+function scoreColor(s?: number) {
+  if (!s) return C.muted;
+  if (s >= 80) return '#0e695a';
+  if (s >= 60) return '#a85e14';
+  return C.muted;
+}
+function scoreBg(s?: number) {
+  if (!s) return '#eee';
+  if (s >= 80) return C.mint;
+  if (s >= 60) return '#fff1df';
+  return '#f0f0f0';
 }
 
-function scoreColor(score?: number): string {
-  if (!score) return '#94A3B8';
-  if (score >= 80) return '#10B981';
-  if (score >= 60) return '#F59E0B';
-  return '#94A3B8';
+// ── Add Follow-up Modal ───────────────────────────────────────
+
+interface AddFollowUpModalProps {
+  visible: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+  userId: string;
 }
 
-// ── Sub-components ────────────────────────────────────────────
+function AddFollowUpModal({ visible, onClose, onSaved, userId }: AddFollowUpModalProps) {
+  const [title, setTitle] = useState('');
+  const [dueDate, setDueDate] = useState(todayStr());
+  const [saving, setSaving] = useState(false);
 
-function MetricCard({
-  label, value, note, color,
-}: {
-  label: string; value: string | number; note?: string; color: string;
-}) {
+  const handleSave = async () => {
+    if (!title.trim()) return;
+    setSaving(true);
+    try {
+      const due = new Date(dueDate);
+      due.setHours(9, 0, 0, 0);
+      await supabase.from('follow_ups').insert({
+        user_id: userId,
+        title: title.trim(),
+        due_at: due.toISOString(),
+        is_completed: false,
+      });
+      setTitle('');
+      setDueDate(todayStr());
+      onSaved();
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
-    <View style={[styles.metricCard, { borderTopColor: color }]}>
-      <Text style={styles.metricValue}>{value}</Text>
-      <Text style={styles.metricLabel}>{label}</Text>
-      {note ? <Text style={[styles.metricNote, { color }]}>{note}</Text> : null}
-    </View>
-  );
-}
-
-function ClientRow({
-  client, onPress,
-}: {
-  client: Client; onPress: () => void;
-}) {
-  const initial = client.full_name?.[0] ?? '?';
-  const stageColor = STAGE_COLORS[client.stage] ?? '#94A3B8';
-  return (
-    <TouchableOpacity style={styles.clientRow} onPress={onPress} activeOpacity={0.7}>
-      <View style={styles.clientAvatar}>
-        <Text style={styles.clientAvatarText}>{initial}</Text>
-      </View>
-      <View style={styles.clientInfo}>
-        <Text style={styles.clientName}>{client.full_name}</Text>
-        <View style={styles.clientMeta}>
-          <View style={[styles.stageDot, { backgroundColor: stageColor }]} />
-          <Text style={styles.clientSub}>
-            {STAGE_LABELS[client.stage]} · {relativeTime(client.last_contacted_at)}
-          </Text>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <KeyboardAvoidingView
+        style={styles.modalBackdrop}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <TouchableOpacity style={StyleSheet.absoluteFill} onPress={onClose} />
+        <View style={styles.modalSheet}>
+          <View style={styles.modalHandle} />
+          <Text style={styles.modalTitle}>新增跟進事項</Text>
+          <Text style={styles.modalLabel}>內容</Text>
+          <TextInput
+            style={styles.modalInput}
+            placeholder="例如：聯絡張先生確認睇樓時間"
+            placeholderTextColor={C.muted}
+            value={title}
+            onChangeText={setTitle}
+            multiline
+          />
+          <Text style={styles.modalLabel}>跟進日期</Text>
+          <TextInput
+            style={styles.modalInput}
+            placeholder="YYYY-MM-DD"
+            placeholderTextColor={C.muted}
+            value={dueDate}
+            onChangeText={setDueDate}
+            keyboardType="numbers-and-punctuation"
+          />
+          <View style={styles.modalActions}>
+            <TouchableOpacity style={styles.cancelBtn} onPress={onClose}>
+              <Text style={styles.cancelBtnText}>取消</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.saveBtn, (!title.trim() || saving) && styles.saveBtnDisabled]}
+              onPress={handleSave}
+              disabled={!title.trim() || saving}
+            >
+              {saving
+                ? <ActivityIndicator size="small" color={C.ink} />
+                : <Text style={styles.saveBtnText}>儲存</Text>
+              }
+            </TouchableOpacity>
+          </View>
         </View>
-      </View>
-      {client.ai_score != null && (
-        <View style={[styles.scoreBadge, { backgroundColor: scoreColor(client.ai_score) + '22' }]}>
-          <Text style={[styles.scoreText, { color: scoreColor(client.ai_score) }]}>
-            {client.ai_score}
-          </Text>
-        </View>
-      )}
-    </TouchableOpacity>
-  );
-}
-
-function FollowUpRow({ followUp, clientName }: { followUp: FollowUp; clientName?: string }) {
-  const due = formatDueAt(followUp.due_at);
-  const isOverdue = new Date(followUp.due_at) < new Date();
-  return (
-    <View style={styles.followUpRow}>
-      <View style={[styles.followUpDot, { backgroundColor: isOverdue ? '#EF4444' : '#2563EB' }]} />
-      <View style={styles.followUpInfo}>
-        <Text style={styles.followUpTitle} numberOfLines={1}>{followUp.title}</Text>
-        <Text style={styles.followUpMeta}>
-          {clientName ? `${clientName} · ` : ''}{due}
-        </Text>
-      </View>
-      <Text style={[styles.dueTag, { color: isOverdue ? '#EF4444' : '#64748B' }]}>{due}</Text>
-    </View>
+      </KeyboardAvoidingView>
+    </Modal>
   );
 }
 
 // ── Main Screen ───────────────────────────────────────────────
+
+interface WeekStats {
+  pendingClients: number;
+  weekViewings: number;
+  aiMessages: number;
+}
+
+interface FollowUpWithClient extends FollowUp {
+  clientName?: string;
+}
 
 export default function DashboardScreen() {
   const router = useRouter();
@@ -123,70 +195,113 @@ export default function DashboardScreen() {
   const signOut = useAuthStore((s) => s.signOut);
 
   const [loading, setLoading] = useState(true);
+  const [todayFollowUps, setTodayFollowUps] = useState<FollowUpWithClient[]>([]);
   const [priorityClients, setPriorityClients] = useState<Client[]>([]);
-  const [followUps, setFollowUps] = useState<FollowUp[]>([]);
-  const [clientMap, setClientMap] = useState<Record<string, string>>({});
-  const [metrics, setMetrics] = useState({
-    totalClients: 0,
-    highScore: 0,
-    pendingFollowUps: 0,
-  });
+  const [weekStats, setWeekStats] = useState<WeekStats>({ pendingClients: 0, weekViewings: 0, aiMessages: 0 });
+  const [aiInsights, setAiInsights] = useState<{ name: string; summary: string }[]>([]);
+  const [showAddModal, setShowAddModal] = useState(false);
+
+  const uid = session?.user?.id ?? '';
 
   const fetchData = useCallback(async () => {
-    if (!session?.user?.id) return;
+    if (!uid) return;
     setLoading(true);
 
-    const uid = session.user.id;
+    const today = todayStr();
+    const ws = weekStart();
+    const we = weekEnd();
 
-    const [clientsRes, followRes] = await Promise.all([
-      supabase
-        .from('clients')
-        .select('id, full_name, stage, ai_score, ai_summary, last_contacted_at')
-        .eq('user_id', uid)
-        .order('ai_score', { ascending: false, nullsFirst: false })
-        .limit(20),
+    const [
+      followUpsRes,
+      clientsRes,
+      pendingRes,
+      viewingsRes,
+      messagesRes,
+    ] = await Promise.all([
+      // Today's follow-ups (due today or overdue, not completed)
       supabase
         .from('follow_ups')
-        .select('id, client_id, title, ai_suggestion, due_at, is_completed')
+        .select('id, client_id, title, due_at, is_completed, ai_suggestion')
         .eq('user_id', uid)
         .eq('is_completed', false)
+        .lte('due_at', today + 'T23:59:59.999Z')
         .order('due_at', { ascending: true })
-        .limit(10),
+        .limit(8),
+
+      // Priority clients for score list + AI insight
+      supabase
+        .from('clients')
+        .select('id, full_name, stage, ai_score, ai_summary, last_contacted_at, preferred_regions, budget_min, budget_max')
+        .eq('user_id', uid)
+        .not('ai_score', 'is', null)
+        .order('ai_score', { ascending: false })
+        .limit(5),
+
+      // Count pending clients
+      supabase
+        .from('clients')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', uid)
+        .neq('stage', 'closed')
+        .neq('stage', 'lost'),
+
+      // Week viewings
+      supabase
+        .from('interactions')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', uid)
+        .eq('type', 'viewing')
+        .gte('occurred_at', ws)
+        .lt('occurred_at', we),
+
+      // Week AI messages
+      supabase
+        .from('generated_messages')
+        .select('id', { count: 'exact', head: true })
+        .eq('user_id', uid)
+        .gte('created_at', ws)
+        .lt('created_at', we),
     ]);
 
-    const allClients = (clientsRes.data ?? []) as Client[];
-    const allFollowUps = (followRes.data ?? []) as FollowUp[];
+    const followUps = (followUpsRes.data ?? []) as FollowUpWithClient[];
+    const clients = (clientsRes.data ?? []) as Client[];
 
-    // Build client name map for follow-up display
-    const nameMap: Record<string, string> = {};
-    allClients.forEach((c) => { nameMap[c.id] = c.full_name; });
-    // Fetch any missing client names referenced in follow-ups
-    const missingIds = allFollowUps
-      .map((f) => f.client_id)
-      .filter((id) => !nameMap[id]);
-    if (missingIds.length > 0) {
-      const { data: extras } = await supabase
+    // Attach client names to follow-ups
+    const clientIds = [...new Set(followUps.map((f) => f.client_id).filter(Boolean))];
+    if (clientIds.length > 0) {
+      const { data: fClients } = await supabase
         .from('clients')
         .select('id, full_name')
-        .in('id', missingIds)
+        .in('id', clientIds)
         .eq('user_id', uid);
-      (extras ?? []).forEach((c: { id: string; full_name: string }) => { nameMap[c.id] = c.full_name; });
+      const nameMap: Record<string, string> = {};
+      (fClients ?? []).forEach((c: { id: string; full_name: string }) => { nameMap[c.id] = c.full_name; });
+      followUps.forEach((f) => { if (f.client_id) f.clientName = nameMap[f.client_id]; });
     }
 
-    setPriorityClients(allClients.slice(0, 3));
-    setFollowUps(allFollowUps.slice(0, 5));
-    setClientMap(nameMap);
-    setMetrics({
-      totalClients: allClients.length,
-      highScore: allClients.filter((c) => (c.ai_score ?? 0) >= 80).length,
-      pendingFollowUps: allFollowUps.length,
+    setTodayFollowUps(followUps);
+    setPriorityClients(clients);
+    setWeekStats({
+      pendingClients: pendingRes.count ?? 0,
+      weekViewings: viewingsRes.count ?? 0,
+      aiMessages: messagesRes.count ?? 0,
     });
+    setAiInsights(
+      clients
+        .filter((c) => c.ai_summary)
+        .slice(0, 2)
+        .map((c) => ({ name: c.full_name, summary: c.ai_summary! })),
+    );
+
     setLoading(false);
-  }, [session]);
+  }, [uid]);
 
   useEffect(() => { fetchData(); }, [fetchData]);
 
-  const topClient = priorityClients[0];
+  const markDone = async (id: string) => {
+    await supabase.from('follow_ups').update({ is_completed: true }).eq('id', id);
+    setTodayFollowUps((prev) => prev.filter((f) => f.id !== id));
+  };
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -195,140 +310,196 @@ export default function DashboardScreen() {
         contentContainerStyle={styles.container}
         showsVerticalScrollIndicator={false}
       >
-        {/* Header */}
+        {/* ── Header ── */}
         <View style={styles.header}>
           <View>
-            <Text style={styles.greetingText}>{greeting()}，</Text>
-            <Text style={styles.nameText}>
-              {profile?.full_name ?? '經紀'} {greeting() === '早晨' ? '☀️' : '👋'}
+            <Text style={styles.greetText}>
+              {greeting()}，{profile?.full_name ?? '經紀'} {greeting() === '早晨' ? '☀️' : '👋'}
             </Text>
+            <Text style={styles.subText}>{formatDate()}</Text>
           </View>
-          <TouchableOpacity style={styles.signOutBtn} onPress={signOut}>
-            <Text style={styles.signOutText}>登出</Text>
-          </TouchableOpacity>
+          <View style={styles.headerRight}>
+            <TouchableOpacity
+              style={styles.addBtn}
+              onPress={() => setShowAddModal(true)}
+            >
+              <Ionicons name="add" size={16} color={C.ink} />
+              <Text style={styles.addBtnText}>新增跟進</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.signOutBtn} onPress={signOut}>
+              <Text style={styles.signOutText}>登出</Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         {loading ? (
-          <View style={styles.loadingCenter}>
-            <ActivityIndicator size="large" color="#2563EB" />
+          <View style={styles.loadingWrap}>
+            <ActivityIndicator size="large" color={C.primary} />
           </View>
         ) : (
           <>
-            {/* Metrics */}
-            <View style={styles.metricsRow}>
-              <MetricCard
-                label="待跟進"
-                value={metrics.pendingFollowUps}
-                color="#EF4444"
-                note={metrics.pendingFollowUps > 0 ? '需要行動' : undefined}
-              />
-              <MetricCard
-                label="活躍客戶"
-                value={metrics.totalClients}
-                color="#2563EB"
-              />
-              <MetricCard
-                label="高意向"
-                value={metrics.highScore}
-                color="#10B981"
-                note={metrics.highScore > 0 ? '評分 ≥ 80' : undefined}
-              />
+            {/* ── Today's follow-ups + Reminders ── */}
+            <View style={styles.row}>
+              {/* Schedule card */}
+              <View style={[styles.card, styles.scheduleCard]}>
+                <View style={styles.cardHead}>
+                  <Text style={styles.cardTitle}>今日跟進</Text>
+                  <Text style={styles.cardDate}>{formatDate()}</Text>
+                </View>
+                {todayFollowUps.length === 0 ? (
+                  <View style={styles.emptySlot}>
+                    <Ionicons name="checkmark-circle-outline" size={28} color={C.mint} />
+                    <Text style={styles.emptySlotText}>今日暫無待辦</Text>
+                  </View>
+                ) : (
+                  todayFollowUps.map((f) => (
+                    <View key={f.id} style={styles.apptRow}>
+                      <View style={[
+                        styles.apptDot,
+                        { backgroundColor: isOverdue(f.due_at) ? C.orange : C.primary },
+                      ]} />
+                      <View style={styles.apptInfo}>
+                        <Text style={styles.apptTitle} numberOfLines={2}>{f.title}</Text>
+                        <Text style={styles.apptMeta}>
+                          {f.clientName ? `${f.clientName} · ` : ''}{dueLabel(f.due_at)}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        style={[styles.statusTag, isOverdue(f.due_at) && styles.statusTagOrange]}
+                        onPress={() => markDone(f.id)}
+                      >
+                        <Text style={[styles.statusText, isOverdue(f.due_at) && styles.statusTextOrange]}>
+                          {isOverdue(f.due_at) ? '逾期' : '完成 ✓'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))
+                )}
+              </View>
+
+              {/* Reminders card */}
+              <View style={[styles.card, styles.reminderCard]}>
+                <View style={styles.reminderHead}>
+                  <View style={styles.bellIcon}>
+                    <Text>🔔</Text>
+                  </View>
+                  <View>
+                    <Text style={styles.cardTitle}>智能提醒</Text>
+                    <Text style={styles.reminderSub}>AI 自動安排</Text>
+                  </View>
+                </View>
+                {priorityClients.slice(0, 2).map((c) => (
+                  <View key={c.id} style={styles.reminderItem}>
+                    <Text style={styles.reminderTitle}>{c.full_name}</Text>
+                    <Text style={styles.reminderText} numberOfLines={2}>
+                      {c.ai_summary ?? `${STAGE_LABELS[c.stage]} · ${relativeTime(c.last_contacted_at)}`}
+                    </Text>
+                  </View>
+                ))}
+                {priorityClients.length === 0 && (
+                  <Text style={[styles.reminderText, { marginTop: 12 }]}>
+                    錄音後 AI 會自動生成跟進提醒
+                  </Text>
+                )}
+              </View>
             </View>
 
-            {/* AI Insight card (dark) */}
-            {topClient ? (
+            {/* ── Week metrics ── */}
+            <Text style={styles.sectionTitle}>本週概覽</Text>
+            <View style={styles.metricsRow}>
+              <View style={[styles.card, styles.metricCard]}>
+                <Text style={styles.metricLabel}>待跟進客戶</Text>
+                <Text style={styles.metricValue}>{weekStats.pendingClients}</Text>
+              </View>
+              <View style={[styles.card, styles.metricCard]}>
+                <Text style={styles.metricLabel}>本週睇樓</Text>
+                <Text style={styles.metricValue}>{weekStats.weekViewings}</Text>
+              </View>
+              <View style={[styles.card, styles.metricCard]}>
+                <Text style={styles.metricLabel}>AI 生成訊息</Text>
+                <Text style={styles.metricValue}>{weekStats.aiMessages}</Text>
+              </View>
+            </View>
+
+            {/* ── Priority clients + AI insight ── */}
+            <View style={styles.sectionHead}>
+              <Text style={styles.sectionTitle}>優先跟進客戶</Text>
+              <TouchableOpacity onPress={() => router.push('/(tabs)/clients')}>
+                <Text style={styles.linkText}>查看全部 →</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.workspaceRow}>
+              {/* Client list */}
+              <View style={[styles.card, styles.clientListCard]}>
+                {priorityClients.length === 0 ? (
+                  <View style={styles.emptySlot}>
+                    <Text style={styles.emptySlotText}>暫無客戶資料</Text>
+                  </View>
+                ) : (
+                  priorityClients.map((c, i) => (
+                    <TouchableOpacity
+                      key={c.id}
+                      style={[styles.clientRow, i > 0 && styles.clientRowBorder]}
+                      onPress={() => router.push(`/clients/${c.id}`)}
+                      activeOpacity={0.7}
+                    >
+                      <View style={styles.clientAvatar}>
+                        <Text style={styles.clientAvatarText}>{c.full_name[0]}</Text>
+                      </View>
+                      <View style={styles.clientInfo}>
+                        <Text style={styles.clientName}>{c.full_name}</Text>
+                        <Text style={styles.clientSub} numberOfLines={1}>
+                          {c.preferred_regions?.[0] ?? STAGE_LABELS[c.stage]}
+                          {c.budget_max ? ` · $${(c.budget_max / 1_000_000).toFixed(0)}M` : ''}
+                          {' · '}{relativeTime(c.last_contacted_at)}
+                        </Text>
+                      </View>
+                      {c.ai_score != null && (
+                        <View style={[styles.scoreBadge, { backgroundColor: scoreBg(c.ai_score) }]}>
+                          <Text style={[styles.scoreText, { color: scoreColor(c.ai_score) }]}>
+                            {c.ai_score} 分
+                          </Text>
+                        </View>
+                      )}
+                    </TouchableOpacity>
+                  ))
+                )}
+              </View>
+
+              {/* AI insight */}
               <View style={styles.insightCard}>
-                <View style={styles.insightHeader}>
-                  <Ionicons name="sparkles" size={16} color="#93C5FD" />
-                  <Text style={styles.insightTitle}>AI 今日建議</Text>
-                </View>
-                <Text style={styles.insightClientName}>{topClient.full_name}</Text>
-                <Text style={styles.insightSummary} numberOfLines={3}>
-                  {topClient.ai_summary ?? '尚未有 AI 分析。完成錄音後 AI 將自動生成建議。'}
-                </Text>
+                <Text style={styles.insightTitle}>✦ 今日 AI 建議</Text>
+                {aiInsights.length === 0 ? (
+                  <Text style={styles.insightBody}>
+                    錄音後 AI 將自動生成跟進建議
+                  </Text>
+                ) : (
+                  aiInsights.map((ins, i) => (
+                    <View key={i} style={styles.insightBlock}>
+                      <Text style={styles.insightClientName}>{ins.name}</Text>
+                      <Text style={styles.insightBody} numberOfLines={3}>{ins.summary}</Text>
+                    </View>
+                  ))
+                )}
                 <TouchableOpacity
                   style={styles.insightBtn}
-                  onPress={() => router.push(`/clients/${topClient.id}`)}
-                >
-                  <Text style={styles.insightBtnText}>查看完整客戶資料 →</Text>
-                </TouchableOpacity>
-              </View>
-            ) : (
-              <View style={styles.insightCard}>
-                <View style={styles.insightHeader}>
-                  <Ionicons name="sparkles" size={16} color="#93C5FD" />
-                  <Text style={styles.insightTitle}>AI 今日建議</Text>
-                </View>
-                <Text style={styles.insightSummary}>
-                  暫時未有客戶資料。在「記錄」頁面錄音或上傳截圖，AI 將自動建立客戶檔案並提供建議。
-                </Text>
-              </View>
-            )}
-
-            {/* Today's follow-ups */}
-            {followUps.length > 0 && (
-              <View style={styles.section}>
-                <View style={styles.sectionHeader}>
-                  <Text style={styles.sectionTitle}>待跟進事項</Text>
-                  <TouchableOpacity onPress={() => router.push('/(tabs)/clients')}>
-                    <Text style={styles.sectionLink}>查看全部 →</Text>
-                  </TouchableOpacity>
-                </View>
-                <View style={styles.card}>
-                  {followUps.map((f) => (
-                    <FollowUpRow
-                      key={f.id}
-                      followUp={f}
-                      clientName={clientMap[f.client_id]}
-                    />
-                  ))}
-                </View>
-              </View>
-            )}
-
-            {/* Priority clients */}
-            {priorityClients.length > 0 && (
-              <View style={styles.section}>
-                <View style={styles.sectionHeader}>
-                  <Text style={styles.sectionTitle}>優先跟進客戶</Text>
-                  <TouchableOpacity onPress={() => router.push('/(tabs)/clients')}>
-                    <Text style={styles.sectionLink}>查看全部 →</Text>
-                  </TouchableOpacity>
-                </View>
-                <View style={styles.card}>
-                  {priorityClients.map((c, i) => (
-                    <View key={c.id}>
-                      <ClientRow
-                        client={c}
-                        onPress={() => router.push(`/clients/${c.id}`)}
-                      />
-                      {i < priorityClients.length - 1 && <View style={styles.divider} />}
-                    </View>
-                  ))}
-                </View>
-              </View>
-            )}
-
-            {/* Empty state */}
-            {metrics.totalClients === 0 && (
-              <View style={styles.emptyState}>
-                <Text style={styles.emptyIcon}>🎯</Text>
-                <Text style={styles.emptyTitle}>開始建立你的客戶網絡</Text>
-                <Text style={styles.emptySub}>
-                  前往「記錄」頁面，錄音或上傳 WhatsApp 截圖，AI 將自動分析並建立客戶檔案。
-                </Text>
-                <TouchableOpacity
-                  style={styles.emptyBtn}
                   onPress={() => router.push('/(tabs)/record')}
                 >
-                  <Ionicons name="mic" size={16} color="#fff" />
-                  <Text style={styles.emptyBtnText}>去錄音</Text>
+                  <Text style={styles.insightBtnText}>去錄音 / 分析</Text>
                 </TouchableOpacity>
               </View>
-            )}
+            </View>
           </>
         )}
       </ScrollView>
+
+      <AddFollowUpModal
+        visible={showAddModal}
+        onClose={() => setShowAddModal(false)}
+        onSaved={() => { setShowAddModal(false); fetchData(); }}
+        userId={uid}
+      />
     </SafeAreaView>
   );
 }
@@ -336,104 +507,155 @@ export default function DashboardScreen() {
 // ── Styles ────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#F8FAFC' },
+  safe: { flex: 1, backgroundColor: C.bg },
   scroll: { flex: 1 },
-  container: { padding: 20, paddingBottom: 48 },
+  container: { padding: 18, paddingBottom: 48 },
 
   header: {
     flexDirection: 'row', justifyContent: 'space-between',
-    alignItems: 'flex-start', marginBottom: 24,
+    alignItems: 'flex-start', marginBottom: 20,
   },
-  greetingText: { fontSize: 14, color: '#64748B' },
-  nameText: { fontSize: 24, fontWeight: '700', color: '#0F172A', marginTop: 2 },
+  greetText: { fontSize: 22, fontWeight: '700', color: C.ink },
+  subText: { fontSize: 13, color: C.muted, marginTop: 2 },
+  headerRight: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  addBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    backgroundColor: C.lime, borderRadius: 9,
+    paddingHorizontal: 12, paddingVertical: 8,
+  },
+  addBtnText: { fontSize: 13, fontWeight: '700', color: C.ink },
   signOutBtn: {
-    backgroundColor: '#FEE2E2', borderRadius: 8,
-    paddingHorizontal: 14, paddingVertical: 7,
+    backgroundColor: '#fee2e2', borderRadius: 8,
+    paddingHorizontal: 10, paddingVertical: 7,
   },
-  signOutText: { fontSize: 13, color: '#EF4444', fontWeight: '600' },
+  signOutText: { fontSize: 12, color: C.danger, fontWeight: '600' },
 
-  loadingCenter: { flex: 1, alignItems: 'center', paddingTop: 80 },
+  loadingWrap: { paddingTop: 80, alignItems: 'center' },
 
+  card: {
+    backgroundColor: C.paper,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+
+  // Schedule + Reminders row
+  row: { flexDirection: 'row', gap: 10, marginBottom: 20 },
+  scheduleCard: { flex: 1.5, padding: 16 },
+  reminderCard: { flex: 1, padding: 14, backgroundColor: '#FAFDF9' },
+
+  cardHead: {
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    marginBottom: 12,
+  },
+  cardTitle: { fontSize: 15, fontWeight: '700', color: C.ink },
+  cardDate: { fontSize: 12, color: C.muted },
+
+  emptySlot: { alignItems: 'center', paddingVertical: 20, gap: 8 },
+  emptySlotText: { fontSize: 13, color: C.muted },
+
+  apptRow: {
+    flexDirection: 'row', alignItems: 'flex-start', gap: 10,
+    paddingVertical: 10, borderTopWidth: 1, borderTopColor: C.border,
+  },
+  apptDot: { width: 8, height: 8, borderRadius: 4, marginTop: 4 },
+  apptInfo: { flex: 1 },
+  apptTitle: { fontSize: 13, fontWeight: '600', color: C.ink, lineHeight: 18 },
+  apptMeta: { fontSize: 11, color: C.muted, marginTop: 2 },
+  statusTag: {
+    backgroundColor: C.mint, borderRadius: 20,
+    paddingHorizontal: 8, paddingVertical: 3,
+  },
+  statusTagOrange: { backgroundColor: '#fff1df' },
+  statusText: { fontSize: 11, fontWeight: '700', color: '#0e695a' },
+  statusTextOrange: { color: '#a85e14' },
+
+  reminderHead: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', marginBottom: 10 },
+  bellIcon: {
+    width: 32, height: 32, borderRadius: 9,
+    backgroundColor: '#f6e0dd', alignItems: 'center', justifyContent: 'center',
+  },
+  reminderSub: { fontSize: 11, color: C.muted },
+  reminderItem: {
+    marginTop: 10, backgroundColor: '#f6f7f2',
+    borderRadius: 8, padding: 10,
+    borderLeftWidth: 3, borderLeftColor: C.orange,
+  },
+  reminderTitle: { fontSize: 12, fontWeight: '700', color: C.ink },
+  reminderText: { fontSize: 11, color: C.muted, marginTop: 3, lineHeight: 16 },
+
+  // Metrics
+  sectionTitle: { fontSize: 15, fontWeight: '700', color: C.ink, marginBottom: 10 },
+  sectionHead: {
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    marginTop: 20, marginBottom: 10,
+  },
+  linkText: { fontSize: 13, fontWeight: '600', color: C.primary },
   metricsRow: { flexDirection: 'row', gap: 10, marginBottom: 20 },
-  metricCard: {
-    flex: 1, backgroundColor: '#fff', borderRadius: 14,
-    padding: 14, borderTopWidth: 3,
-    shadowColor: '#000', shadowOpacity: 0.04, shadowRadius: 6, elevation: 2,
+  metricCard: { flex: 1, padding: 14 },
+  metricLabel: { fontSize: 11, color: C.muted },
+  metricValue: { fontSize: 26, fontWeight: '800', color: C.ink, marginTop: 6, letterSpacing: -1 },
+
+  // Clients + Insight
+  workspaceRow: { gap: 10 },
+  clientListCard: { paddingHorizontal: 14, paddingVertical: 4 },
+  clientRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12 },
+  clientRowBorder: { borderTopWidth: 1, borderTopColor: C.border },
+  clientAvatar: {
+    width: 38, height: 38, borderRadius: 19,
+    backgroundColor: '#e0eee6', alignItems: 'center', justifyContent: 'center',
   },
-  metricValue: { fontSize: 26, fontWeight: '800', color: '#0F172A' },
-  metricLabel: { fontSize: 11, color: '#64748B', marginTop: 2 },
-  metricNote: { fontSize: 11, fontWeight: '600', marginTop: 4 },
+  clientAvatarText: { fontSize: 15, fontWeight: '700', color: C.primary },
+  clientInfo: { flex: 1 },
+  clientName: { fontSize: 14, fontWeight: '700', color: C.ink },
+  clientSub: { fontSize: 12, color: C.muted, marginTop: 2 },
+  scoreBadge: {
+    paddingHorizontal: 8, paddingVertical: 5,
+    borderRadius: 8, alignItems: 'center',
+  },
+  scoreText: { fontSize: 12, fontWeight: '700' },
 
   insightCard: {
-    backgroundColor: '#1E3A5F', borderRadius: 18, padding: 20, marginBottom: 24,
-    shadowColor: '#1E3A5F', shadowOpacity: 0.3, shadowRadius: 12, elevation: 6,
+    backgroundColor: C.dark, borderRadius: 12,
+    padding: 18, marginTop: 10,
   },
-  insightHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 10 },
-  insightTitle: { fontSize: 13, fontWeight: '700', color: '#93C5FD' },
-  insightClientName: { fontSize: 17, fontWeight: '700', color: '#fff', marginBottom: 6 },
-  insightSummary: { fontSize: 14, color: '#CBD5E1', lineHeight: 21 },
+  insightTitle: { fontSize: 15, fontWeight: '700', color: '#f5f8f1', marginBottom: 12 },
+  insightBlock: { paddingVertical: 12, borderTopWidth: 1, borderTopColor: '#326057' },
+  insightClientName: { fontSize: 13, fontWeight: '700', color: '#f5f8f1' },
+  insightBody: { fontSize: 13, color: '#c5d8d0', lineHeight: 19, marginTop: 4 },
   insightBtn: {
-    marginTop: 14, alignSelf: 'flex-start',
-    backgroundColor: 'rgba(255,255,255,0.15)', borderRadius: 8,
-    paddingHorizontal: 14, paddingVertical: 8,
+    marginTop: 14, backgroundColor: C.lime, borderRadius: 9,
+    paddingVertical: 11, alignItems: 'center',
   },
-  insightBtnText: { color: '#fff', fontSize: 13, fontWeight: '600' },
+  insightBtnText: { fontSize: 14, fontWeight: '700', color: C.ink },
 
-  section: { marginBottom: 24 },
-  sectionHeader: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    marginBottom: 10,
+  // Modal
+  modalBackdrop: { flex: 1, justifyContent: 'flex-end' },
+  modalSheet: {
+    backgroundColor: C.paper, borderTopLeftRadius: 20, borderTopRightRadius: 20,
+    padding: 24, paddingBottom: 40,
   },
-  sectionTitle: { fontSize: 16, fontWeight: '700', color: '#0F172A' },
-  sectionLink: { fontSize: 13, fontWeight: '600', color: '#2563EB' },
-  card: {
-    backgroundColor: '#fff', borderRadius: 16,
-    paddingHorizontal: 16, paddingVertical: 4,
-    borderWidth: 1, borderColor: '#F1F5F9',
-    shadowColor: '#000', shadowOpacity: 0.03, shadowRadius: 6, elevation: 1,
+  modalHandle: {
+    width: 40, height: 4, backgroundColor: C.border,
+    borderRadius: 2, alignSelf: 'center', marginBottom: 20,
   },
-  divider: { height: 1, backgroundColor: '#F1F5F9' },
-
-  followUpRow: {
-    flexDirection: 'row', alignItems: 'center', gap: 12,
-    paddingVertical: 12,
+  modalTitle: { fontSize: 18, fontWeight: '700', color: C.ink, marginBottom: 18 },
+  modalLabel: { fontSize: 12, fontWeight: '700', color: C.ink, marginBottom: 6 },
+  modalInput: {
+    borderWidth: 1, borderColor: C.border, borderRadius: 10,
+    padding: 12, fontSize: 15, color: C.ink,
+    backgroundColor: C.paper, marginBottom: 14,
   },
-  followUpDot: { width: 8, height: 8, borderRadius: 4, marginTop: 2 },
-  followUpInfo: { flex: 1 },
-  followUpTitle: { fontSize: 14, fontWeight: '600', color: '#0F172A' },
-  followUpMeta: { fontSize: 12, color: '#64748B', marginTop: 2 },
-  dueTag: { fontSize: 12, fontWeight: '600' },
-
-  clientRow: {
-    flexDirection: 'row', alignItems: 'center', gap: 12,
-    paddingVertical: 12,
+  modalActions: { flexDirection: 'row', gap: 10, marginTop: 4 },
+  cancelBtn: {
+    flex: 1, borderWidth: 1, borderColor: C.border, borderRadius: 10,
+    paddingVertical: 13, alignItems: 'center',
   },
-  clientAvatar: {
-    width: 42, height: 42, borderRadius: 21,
-    backgroundColor: '#DBEAFE', alignItems: 'center', justifyContent: 'center',
+  cancelBtnText: { fontSize: 14, fontWeight: '600', color: C.ink },
+  saveBtn: {
+    flex: 1, backgroundColor: C.lime, borderRadius: 10,
+    paddingVertical: 13, alignItems: 'center',
   },
-  clientAvatarText: { fontSize: 16, fontWeight: '700', color: '#2563EB' },
-  clientInfo: { flex: 1 },
-  clientName: { fontSize: 15, fontWeight: '700', color: '#0F172A' },
-  clientMeta: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 2 },
-  stageDot: { width: 6, height: 6, borderRadius: 3 },
-  clientSub: { fontSize: 12, color: '#64748B' },
-  scoreBadge: {
-    paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8,
-    minWidth: 40, alignItems: 'center',
-  },
-  scoreText: { fontSize: 13, fontWeight: '800' },
-
-  emptyState: {
-    alignItems: 'center', paddingTop: 32, paddingHorizontal: 32,
-  },
-  emptyIcon: { fontSize: 52, marginBottom: 12 },
-  emptyTitle: { fontSize: 18, fontWeight: '700', color: '#0F172A', marginBottom: 8 },
-  emptySub: { fontSize: 14, color: '#64748B', textAlign: 'center', lineHeight: 22, marginBottom: 24 },
-  emptyBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
-    backgroundColor: '#2563EB', borderRadius: 12,
-    paddingHorizontal: 24, paddingVertical: 12,
-  },
-  emptyBtnText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  saveBtnDisabled: { opacity: 0.4 },
+  saveBtnText: { fontSize: 14, fontWeight: '700', color: C.ink },
 });

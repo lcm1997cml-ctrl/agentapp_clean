@@ -3,15 +3,153 @@ import {
   TouchableOpacity, FlatList, Alert,
   ScrollView, ActivityIndicator, Image,
 } from 'react-native';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { TranscriptPreview } from '../../components/ai/TranscriptPreview';
 import { useMultiInput } from '../../hooks/useMultiInput';
 import type { InputItem } from '../../hooks/useMultiInput';
 import { supabase } from '../../lib/supabase';
 import { useAuthStore } from '../../stores/authStore';
-import type { Client } from '../../types/client';
-import { STAGE_LABELS, STAGE_COLORS } from '../../types/client';
+import type { Client, FollowUp } from '../../types/client';
+import { STAGE_COLORS } from '../../types/client';
+
+// ── Design tokens ─────────────────────────────────────────────
+const C = {
+  bg: '#F5F0E8',
+  paper: '#FFFFFF',
+  border: '#E2DDD5',
+  ink: '#172228',
+  muted: '#6F7C7D',
+  primary: '#1B3A2D',
+  mint: '#C8E6C9',
+  lime: '#D4E157',
+  orange: '#F29B62',
+  dark: '#123D37',
+  danger: '#EF4444',
+};
+
+// ── Helpers ───────────────────────────────────────────────────
+
+function formatMs(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function dueLabel(iso: string): string {
+  const diff = new Date(iso).getTime() - Date.now();
+  const days = Math.ceil(diff / 86_400_000);
+  if (days < 0) return `逾期 ${Math.abs(days)} 日`;
+  if (days === 0) return '今日';
+  if (days === 1) return '明日';
+  return `${days} 日後`;
+}
+
+// ── Input Card ────────────────────────────────────────────────
+
+function InputCard({
+  item, onRemove, disabled,
+}: {
+  item: InputItem; onRemove: () => void; disabled: boolean;
+}) {
+  if (item.type === 'audio') {
+    return (
+      <View style={styles.inputCard}>
+        <View style={styles.inputCardIcon}>
+          <Ionicons name="mic" size={18} color={C.primary} />
+        </View>
+        <View style={styles.inputCardInfo}>
+          <Text style={styles.inputCardTitle}>錄音片段</Text>
+          <Text style={styles.inputCardSub}>{formatMs(item.durationMs)}</Text>
+        </View>
+        {!disabled && (
+          <TouchableOpacity onPress={onRemove} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <Ionicons name="close-circle" size={20} color={C.muted} />
+          </TouchableOpacity>
+        )}
+      </View>
+    );
+  }
+  return (
+    <View style={styles.inputCard}>
+      <Image source={{ uri: item.uri }} style={styles.inputCardThumb} resizeMode="cover" />
+      <View style={styles.inputCardInfo}>
+        <Text style={styles.inputCardTitle}>截圖</Text>
+        <Text style={styles.inputCardSub}>WhatsApp</Text>
+      </View>
+      {!disabled && (
+        <TouchableOpacity onPress={onRemove} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+          <Ionicons name="close-circle" size={20} color={C.muted} />
+        </TouchableOpacity>
+      )}
+    </View>
+  );
+}
+
+// ── Today's Priority Actions ──────────────────────────────────
+
+interface FollowUpWithClient extends FollowUp {
+  clientName?: string;
+}
+
+function PriorityActions({ userId }: { userId: string }) {
+  const [actions, setActions] = useState<FollowUpWithClient[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const fetchActions = useCallback(async () => {
+    const today = new Date().toISOString().split('T')[0];
+    const { data: fuData } = await supabase
+      .from('follow_ups')
+      .select('id, client_id, title, due_at, ai_suggestion, is_completed')
+      .eq('user_id', userId)
+      .eq('is_completed', false)
+      .lte('due_at', today + 'T23:59:59.999Z')
+      .order('due_at', { ascending: true })
+      .limit(5);
+
+    const followUps = (fuData ?? []) as FollowUpWithClient[];
+    const ids = [...new Set(followUps.map((f) => f.client_id).filter(Boolean))];
+    if (ids.length > 0) {
+      const { data: clients } = await supabase
+        .from('clients')
+        .select('id, full_name')
+        .in('id', ids);
+      const map: Record<string, string> = {};
+      (clients ?? []).forEach((c: { id: string; full_name: string }) => { map[c.id] = c.full_name; });
+      followUps.forEach((f) => { if (f.client_id) f.clientName = map[f.client_id]; });
+    }
+    setActions(followUps);
+    setLoading(false);
+  }, [userId]);
+
+  useEffect(() => { fetchActions(); }, [fetchActions]);
+
+  if (loading || actions.length === 0) return null;
+
+  return (
+    <View style={styles.prioritySection}>
+      <View style={styles.prioritySectionHead}>
+        <Ionicons name="flash" size={14} color={C.lime} />
+        <Text style={styles.prioritySectionTitle}>今日優先行動</Text>
+      </View>
+      {actions.map((a, i) => (
+        <View key={a.id} style={styles.priorityRow}>
+          <Text style={styles.priorityNum}>{i + 1}.</Text>
+          <View style={styles.priorityInfo}>
+            <Text style={styles.priorityTitle}>{a.title}</Text>
+            {a.clientName && (
+              <Text style={styles.prioritySub}>{a.clientName} · {dueLabel(a.due_at)}</Text>
+            )}
+            {a.ai_suggestion && (
+              <Text style={styles.priorityHint} numberOfLines={2}>{a.ai_suggestion}</Text>
+            )}
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+// ── Main Screen ───────────────────────────────────────────────
 
 export default function RecordScreen() {
   const {
@@ -32,29 +170,25 @@ export default function RecordScreen() {
   const [recentClients, setRecentClients] = useState<Client[]>([]);
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const session = useAuthStore((s) => s.session);
+  const uid = session?.user?.id ?? '';
 
-  // Fetch recent clients
   useEffect(() => {
-    if (!session?.user?.id) return;
+    if (!uid) return;
     supabase
       .from('clients')
       .select('id, full_name, phone, stage, last_contacted_at')
-      .eq('user_id', session.user.id)
+      .eq('user_id', uid)
       .order('last_contacted_at', { ascending: false })
       .limit(5)
-      .then(({ data }) => { if (data) setRecentClients(data as Client[]); });
-  }, [session]);
+      .then((res: { data: Client[] | null }) => { if (res.data) setRecentClients(res.data); });
+  }, [uid]);
 
-  // Error alert
   useEffect(() => {
     if (status === 'error' && error) {
-      Alert.alert('分析失敗', error, [
-        { text: '確認', style: 'cancel' },
-      ]);
+      Alert.alert('分析失敗', error, [{ text: '確認', style: 'cancel' }]);
     }
   }, [status, error]);
 
-  // Done → show result
   if (status === 'done' && result) {
     return <TranscriptPreview result={result} onDismiss={reset} />;
   }
@@ -70,24 +204,28 @@ export default function RecordScreen() {
         style={styles.scroll}
         contentContainerStyle={styles.container}
         keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
       >
-        {/* Header */}
-        <View style={styles.header}>
-          <Text style={styles.title}>AI 記錄</Text>
-          <Text style={styles.subtitle}>
+        {/* ── Header card (dark green) ── */}
+        <View style={styles.headerCard}>
+          <Text style={styles.headerTitle}>AI 工作台</Text>
+          <Text style={styles.headerSub}>
             {isRecording
-              ? `錄音中 ${formatMs(recordingDurationMs)} — 再按停止`
+              ? `🔴 錄音中 ${formatMs(recordingDurationMs)}`
               : isAnalyzing
-              ? status === 'uploading' ? '上傳中...' : 'AI分析全部資料中...'
+              ? status === 'uploading' ? '上傳中...' : '🤖 AI 分析全部資料中...'
               : hasInputs
-              ? `已收集 ${audioCount > 0 ? `${audioCount}段錄音` : ''}${audioCount > 0 && imageCount > 0 ? ' + ' : ''}${imageCount > 0 ? `${imageCount}張截圖` : ''} — 可繼續加入或開始分析`
-              : '錄音或上傳截圖，AI自動理解對話'}
+              ? `已收集 ${audioCount > 0 ? `${audioCount}段錄音` : ''}${audioCount > 0 && imageCount > 0 ? ' + ' : ''}${imageCount > 0 ? `${imageCount}張截圖` : ''}`
+              : '錄音或上傳截圖，AI 自動理解對話、建立客戶記憶'}
           </Text>
         </View>
 
-        {/* Client selector */}
+        {/* ── Today's priority actions ── */}
+        {!isAnalyzing && uid !== '' && <PriorityActions userId={uid} />}
+
+        {/* ── Client selector ── */}
         {!isAnalyzing && recentClients.length > 0 && (
-          <View style={styles.clientsSection}>
+          <View style={styles.section}>
             <Text style={styles.sectionLabel}>為哪位客戶記錄？</Text>
             <FlatList
               horizontal
@@ -97,13 +235,13 @@ export default function RecordScreen() {
               contentContainerStyle={{ gap: 8 }}
               renderItem={({ item }) => {
                 const isSelected = selectedClient?.id === item.id;
-                const stageColor = STAGE_COLORS[item.stage] ?? '#94A3B8';
+                const stageColor = STAGE_COLORS[item.stage] ?? C.muted;
                 return (
                   <TouchableOpacity
                     style={[styles.clientChip, isSelected && styles.clientChipSelected]}
                     onPress={() => setSelectedClient(isSelected ? null : item)}
                   >
-                    <View style={[styles.clientDot, { backgroundColor: stageColor }]} />
+                    <View style={[styles.chipDot, { backgroundColor: stageColor }]} />
                     <Text style={[styles.chipName, isSelected && styles.chipNameSelected]}>
                       {item.full_name}
                     </Text>
@@ -114,14 +252,14 @@ export default function RecordScreen() {
             <Text style={styles.clientHint}>
               {selectedClient
                 ? `✓ 為「${selectedClient.full_name}」更新記錄`
-                : '不選擇 = AI自動匹配或建立新客戶'}
+                : '不選擇 = AI 自動匹配或建立新客戶'}
             </Text>
           </View>
         )}
 
         {/* ── Collected inputs ── */}
         {hasInputs && (
-          <View style={styles.inputsSection}>
+          <View style={styles.section}>
             <Text style={styles.sectionLabel}>已收集的資料</Text>
             <View style={styles.inputCards}>
               {inputs.map((item) => (
@@ -139,7 +277,6 @@ export default function RecordScreen() {
         {/* ── Action buttons ── */}
         {!isAnalyzing && (
           <View style={styles.actionsRow}>
-            {/* Record button */}
             <TouchableOpacity
               style={[styles.actionBtn, isRecording && styles.actionBtnRec]}
               onPress={isRecording ? stopRecording : startRecording}
@@ -148,41 +285,44 @@ export default function RecordScreen() {
               {isRecording ? (
                 <>
                   <View style={styles.stopIcon} />
-                  <Text style={[styles.actionLabel, { color: '#EF4444' }]}>
+                  <Text style={[styles.actionLabel, { color: C.danger }]}>
                     停止 {formatMs(recordingDurationMs)}
                   </Text>
                 </>
               ) : (
                 <>
-                  <Ionicons name="mic" size={26} color="#2563EB" />
+                  <Ionicons name="mic" size={26} color={C.primary} />
                   <Text style={styles.actionLabel}>錄音</Text>
                 </>
               )}
             </TouchableOpacity>
 
-            {/* Image upload button */}
             <TouchableOpacity
               style={styles.actionBtn}
               onPress={addImage}
               disabled={isRecording}
               activeOpacity={0.8}
             >
-              <Ionicons name="image-outline" size={26} color={isRecording ? '#CBD5E1' : '#2563EB'} />
-              <Text style={[styles.actionLabel, isRecording && { color: '#CBD5E1' }]}>
+              <Ionicons
+                name="image-outline"
+                size={26}
+                color={isRecording ? C.border : C.primary}
+              />
+              <Text style={[styles.actionLabel, isRecording && { color: C.border }]}>
                 上傳截圖
               </Text>
             </TouchableOpacity>
           </View>
         )}
 
-        {/* ── Analyze button ── */}
+        {/* ── Analyze / Loading / Tips ── */}
         {isAnalyzing ? (
           <View style={styles.analyzingBox}>
-            <ActivityIndicator size="large" color="#2563EB" />
+            <ActivityIndicator size="large" color={C.lime} />
             <Text style={styles.analyzingText}>
-              {status === 'uploading' ? '上傳音頻中...' : `AI正在分析 ${inputs.length} 個輸入...`}
+              {status === 'uploading' ? '上傳音頻中...' : `AI 正在分析 ${inputs.length} 個輸入...`}
             </Text>
-            <Text style={styles.analyzingHint}>需時 15-30 秒，請耐心等候</Text>
+            <Text style={styles.analyzingHint}>需時 15–30 秒，請耐心等候</Text>
           </View>
         ) : hasInputs ? (
           <TouchableOpacity
@@ -191,13 +331,13 @@ export default function RecordScreen() {
             disabled={isRecording}
             activeOpacity={0.85}
           >
-            <Ionicons name="sparkles" size={20} color="#fff" />
+            <Ionicons name="sparkles" size={18} color={C.ink} />
             <Text style={styles.analyzeBtnText}>
               AI 分析全部（{inputs.length} 個輸入）
             </Text>
           </TouchableOpacity>
         ) : (
-          <View style={styles.tips}>
+          <View style={styles.tipsCard}>
             <Text style={styles.tipsTitle}>💡 使用方法</Text>
             {TIPS.map((t) => (
               <View key={t} style={styles.tipRow}>
@@ -207,161 +347,109 @@ export default function RecordScreen() {
             ))}
           </View>
         )}
-
       </ScrollView>
     </SafeAreaView>
   );
 }
 
-// ── Input Card ────────────────────────────────────────────────
-
-function InputCard({
-  item,
-  onRemove,
-  disabled,
-}: {
-  item: InputItem;
-  onRemove: () => void;
-  disabled: boolean;
-}) {
-  if (item.type === 'audio') {
-    return (
-      <View style={styles.inputCard}>
-        <View style={styles.inputCardIcon}>
-          <Ionicons name="mic" size={20} color="#2563EB" />
-        </View>
-        <View style={styles.inputCardInfo}>
-          <Text style={styles.inputCardTitle}>錄音</Text>
-          <Text style={styles.inputCardSub}>{formatMs(item.durationMs)}</Text>
-        </View>
-        {!disabled && (
-          <TouchableOpacity onPress={onRemove} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-            <Ionicons name="close-circle" size={20} color="#94A3B8" />
-          </TouchableOpacity>
-        )}
-      </View>
-    );
-  }
-
-  return (
-    <View style={styles.inputCard}>
-      <Image
-        source={{ uri: item.uri }}
-        style={styles.inputCardThumb}
-        resizeMode="cover"
-      />
-      <View style={styles.inputCardInfo}>
-        <Text style={styles.inputCardTitle}>截圖</Text>
-        <Text style={styles.inputCardSub}>WhatsApp</Text>
-      </View>
-      {!disabled && (
-        <TouchableOpacity onPress={onRemove} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-          <Ionicons name="close-circle" size={20} color="#94A3B8" />
-        </TouchableOpacity>
-      )}
-    </View>
-  );
-}
-
-// ── Helpers ───────────────────────────────────────────────────
-
-function formatMs(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-}
-
 const TIPS = [
-  '錄音：見客後即時錄音，AI自動轉錄分析',
+  '錄音：見客後即時錄音，AI 自動轉錄分析',
   '截圖：可選多張 WhatsApp 截圖一次過分析',
-  '混合：先錄音再加截圖，AI合併分析更準確',
-  '新客戶：唔需要選客戶，AI自動建立檔案',
+  '混合：先錄音再加截圖，AI 合併分析更準確',
+  '新客戶：唔需要選客戶，AI 自動建立檔案',
 ];
 
-// ── Styles ────────────────────────────────────────────────────
-
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#F8FAFC' },
+  safe: { flex: 1, backgroundColor: C.bg },
   scroll: { flex: 1 },
-  container: { padding: 20, paddingBottom: 40 },
+  container: { padding: 18, paddingBottom: 48 },
 
-  header: { alignItems: 'center', marginBottom: 24 },
-  title: { fontSize: 22, fontWeight: '700', color: '#0F172A', marginBottom: 6 },
-  subtitle: { fontSize: 14, color: '#64748B', textAlign: 'center', lineHeight: 20 },
+  headerCard: {
+    backgroundColor: C.dark, borderRadius: 14,
+    padding: 18, marginBottom: 14,
+  },
+  headerTitle: { fontSize: 20, fontWeight: '700', color: '#f5f8f1' },
+  headerSub: { fontSize: 13, color: '#c5d8d0', marginTop: 6, lineHeight: 19 },
 
+  prioritySection: {
+    backgroundColor: C.dark, borderRadius: 14,
+    padding: 16, marginBottom: 14,
+  },
+  prioritySectionHead: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 10 },
+  prioritySectionTitle: { fontSize: 13, fontWeight: '700', color: C.lime },
+  priorityRow: {
+    flexDirection: 'row', gap: 10, paddingVertical: 8,
+    borderTopWidth: 1, borderTopColor: '#326057',
+  },
+  priorityNum: { fontSize: 14, fontWeight: '700', color: C.lime, width: 20 },
+  priorityInfo: { flex: 1 },
+  priorityTitle: { fontSize: 13, fontWeight: '700', color: '#f5f8f1' },
+  prioritySub: { fontSize: 11, color: '#c5d8d0', marginTop: 2 },
+  priorityHint: { fontSize: 11, color: '#a0b8b0', marginTop: 3, lineHeight: 16 },
+
+  section: { marginBottom: 16 },
   sectionLabel: {
-    fontSize: 11, fontWeight: '700', color: '#94A3B8',
+    fontSize: 11, fontWeight: '700', color: C.muted,
     textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 10,
   },
 
-  clientsSection: { marginBottom: 24 },
   clientChip: {
     flexDirection: 'row', alignItems: 'center', gap: 6,
-    backgroundColor: '#fff', paddingHorizontal: 12, paddingVertical: 8,
-    borderRadius: 10, borderWidth: 1.5, borderColor: '#E2E8F0',
+    backgroundColor: C.paper, paddingHorizontal: 12, paddingVertical: 8,
+    borderRadius: 10, borderWidth: 1.5, borderColor: C.border,
   },
-  clientChipSelected: { borderColor: '#2563EB', backgroundColor: '#EFF6FF' },
-  clientDot: { width: 7, height: 7, borderRadius: 4 },
-  chipName: { fontSize: 14, fontWeight: '600', color: '#334155' },
-  chipNameSelected: { color: '#2563EB' },
-  clientHint: { fontSize: 12, color: '#64748B', marginTop: 8 },
+  clientChipSelected: { borderColor: C.primary, backgroundColor: C.mint },
+  chipDot: { width: 7, height: 7, borderRadius: 3.5 },
+  chipName: { fontSize: 14, fontWeight: '600', color: C.ink },
+  chipNameSelected: { color: C.primary },
+  clientHint: { fontSize: 12, color: C.muted, marginTop: 8 },
 
-  inputsSection: { marginBottom: 20 },
   inputCards: { gap: 8 },
   inputCard: {
     flexDirection: 'row', alignItems: 'center', gap: 12,
-    backgroundColor: '#fff', borderRadius: 14, padding: 12,
-    borderWidth: 1, borderColor: '#E2E8F0',
-    shadowColor: '#000', shadowOpacity: 0.03, shadowRadius: 4, elevation: 1,
+    backgroundColor: C.paper, borderRadius: 12, padding: 12,
+    borderWidth: 1, borderColor: C.border,
   },
   inputCardIcon: {
-    width: 44, height: 44, borderRadius: 10,
-    backgroundColor: '#EFF6FF', alignItems: 'center', justifyContent: 'center',
+    width: 42, height: 42, borderRadius: 10,
+    backgroundColor: C.mint, alignItems: 'center', justifyContent: 'center',
   },
-  inputCardThumb: { width: 44, height: 44, borderRadius: 8 },
+  inputCardThumb: { width: 42, height: 42, borderRadius: 8 },
   inputCardInfo: { flex: 1 },
-  inputCardTitle: { fontSize: 14, fontWeight: '600', color: '#0F172A' },
-  inputCardSub: { fontSize: 12, color: '#64748B', marginTop: 2 },
+  inputCardTitle: { fontSize: 14, fontWeight: '600', color: C.ink },
+  inputCardSub: { fontSize: 12, color: C.muted, marginTop: 2 },
 
-  actionsRow: {
-    flexDirection: 'row', gap: 12, marginBottom: 20,
-  },
+  actionsRow: { flexDirection: 'row', gap: 12, marginBottom: 16 },
   actionBtn: {
     flex: 1, alignItems: 'center', justifyContent: 'center',
-    backgroundColor: '#fff', borderRadius: 16, paddingVertical: 20,
-    borderWidth: 1.5, borderColor: '#E2E8F0', gap: 8,
-    shadowColor: '#000', shadowOpacity: 0.03, shadowRadius: 4, elevation: 1,
+    backgroundColor: C.paper, borderRadius: 14, paddingVertical: 20,
+    borderWidth: 1.5, borderColor: C.border, gap: 8,
   },
-  actionBtnRec: {
-    borderColor: '#FCA5A5', backgroundColor: '#FFF5F5',
-  },
-  stopIcon: {
-    width: 22, height: 22, borderRadius: 4, backgroundColor: '#EF4444',
-  },
-  actionLabel: { fontSize: 13, fontWeight: '600', color: '#2563EB' },
+  actionBtnRec: { borderColor: '#FCA5A5', backgroundColor: '#FFF5F5' },
+  stopIcon: { width: 20, height: 20, borderRadius: 4, backgroundColor: C.danger },
+  actionLabel: { fontSize: 13, fontWeight: '700', color: C.primary },
 
   analyzeBtn: {
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
-    gap: 10, backgroundColor: '#2563EB', borderRadius: 16,
-    paddingVertical: 18, marginBottom: 8,
-    shadowColor: '#2563EB', shadowOpacity: 0.3, shadowRadius: 12, elevation: 6,
+    gap: 10, backgroundColor: C.lime, borderRadius: 14,
+    paddingVertical: 17, marginBottom: 8,
   },
-  analyzeBtnDisabled: { opacity: 0.4, shadowOpacity: 0 },
-  analyzeBtnText: { color: '#fff', fontSize: 16, fontWeight: '700' },
+  analyzeBtnDisabled: { opacity: 0.4 },
+  analyzeBtnText: { color: C.ink, fontSize: 16, fontWeight: '700' },
 
   analyzingBox: {
     alignItems: 'center', paddingVertical: 40, gap: 14,
-    backgroundColor: '#fff', borderRadius: 20,
-    borderWidth: 1, borderColor: '#E2E8F0',
+    backgroundColor: C.dark, borderRadius: 16,
   },
-  analyzingText: { fontSize: 15, fontWeight: '600', color: '#0F172A' },
-  analyzingHint: { fontSize: 13, color: '#94A3B8' },
+  analyzingText: { fontSize: 15, fontWeight: '600', color: '#f5f8f1' },
+  analyzingHint: { fontSize: 13, color: '#c5d8d0' },
 
-  tips: {
-    backgroundColor: '#fff', borderRadius: 16, padding: 16,
-    shadowColor: '#000', shadowOpacity: 0.03, shadowRadius: 4, elevation: 1,
+  tipsCard: {
+    backgroundColor: C.paper, borderRadius: 14,
+    padding: 16, borderWidth: 1, borderColor: C.border,
   },
-  tipsTitle: { fontSize: 12, fontWeight: '700', color: '#64748B', marginBottom: 12 },
+  tipsTitle: { fontSize: 12, fontWeight: '700', color: C.muted, marginBottom: 12 },
   tipRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
-  tipDot: { color: '#2563EB', fontSize: 14 },
-  tipText: { fontSize: 13, color: '#475569', flex: 1, lineHeight: 20 },
+  tipDot: { color: C.primary, fontSize: 14 },
+  tipText: { fontSize: 13, color: C.ink, flex: 1, lineHeight: 20 },
 });
