@@ -104,7 +104,7 @@ export default function SettingsScreen() {
                 <Ionicons
                   name={row.icon}
                   size={20}
-                  color={row.destructive ? '#EF4444' : '#475569'}
+                  color={row.destructive ? C.danger : C.primary}
                   style={styles.rowIcon}
                 />
                 <Text style={[styles.rowLabel, row.destructive && styles.destructiveText]}>
@@ -117,7 +117,7 @@ export default function SettingsScreen() {
                 </Text>
               )}
               {!row.disabled && !row.destructive && (
-                <Ionicons name="chevron-forward" size={16} color="#CBD5E1" />
+                <Ionicons name="chevron-forward" size={16} color={C.border} />
               )}
             </TouchableOpacity>
           ))}
@@ -129,45 +129,50 @@ export default function SettingsScreen() {
   );
 }
 
+const C = {
+  bg: '#F5F0E8',
+  paper: '#FFFFFF',
+  border: '#E2DDD5',
+  ink: '#172228',
+  muted: '#6F7C7D',
+  primary: '#1B3A2D',
+  mint: '#C8E6C9',
+  lime: '#D4E157',
+  dark: '#123D37',
+  danger: '#EF4444',
+};
+
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#F8FAFC' },
+  safe: { flex: 1, backgroundColor: C.bg },
   container: { flex: 1, paddingHorizontal: 20, paddingTop: 16 },
   header: { marginBottom: 20 },
-  title: { fontSize: 22, fontWeight: '700', color: '#0F172A' },
+  title: { fontSize: 24, fontWeight: '700', color: C.ink },
   profileCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#fff',
-    borderRadius: 16,
-    padding: 16,
+    backgroundColor: C.dark,
+    borderRadius: 14,
+    padding: 18,
     marginBottom: 20,
     gap: 14,
-    shadowColor: '#000',
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 2,
   },
   avatar: {
     width: 52,
     height: 52,
     borderRadius: 26,
-    backgroundColor: '#2563EB',
+    backgroundColor: C.lime,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  avatarText: { color: '#fff', fontSize: 22, fontWeight: '700' },
-  profileName: { fontSize: 17, fontWeight: '700', color: '#0F172A' },
-  profileEmail: { fontSize: 13, color: '#64748B', marginTop: 2 },
+  avatarText: { color: C.ink, fontSize: 22, fontWeight: '700' },
+  profileName: { fontSize: 17, fontWeight: '700', color: '#f5f8f1' },
+  profileEmail: { fontSize: 13, color: '#c5d8d0', marginTop: 2 },
   section: {
-    backgroundColor: '#fff',
-    borderRadius: 16,
+    backgroundColor: C.paper,
+    borderRadius: 14,
     overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOpacity: 0.04,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 2,
+    borderWidth: 1,
+    borderColor: C.border,
   },
   row: {
     flexDirection: 'row',
@@ -176,18 +181,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 14,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#E2E8F0',
+    borderBottomColor: C.border,
   },
   rowLast: { borderBottomWidth: 0 },
   rowDisabled: { opacity: 0.6 },
   rowLeft: { flexDirection: 'row', alignItems: 'center', flex: 1 },
   rowIcon: { marginRight: 12 },
-  rowLabel: { fontSize: 15, color: '#0F172A' },
-  rowValue: { fontSize: 13, color: '#94A3B8', marginRight: 4, maxWidth: 120 },
-  destructiveText: { color: '#EF4444' },
+  rowLabel: { fontSize: 15, color: C.ink },
+  rowValue: { fontSize: 13, color: C.muted, marginRight: 4, maxWidth: 120 },
+  destructiveText: { color: C.danger },
   version: {
     textAlign: 'center',
-    color: '#CBD5E1',
+    color: C.muted,
     fontSize: 12,
     marginTop: 24,
   },
