@@ -1,7 +1,7 @@
 import {
   View, Text, StyleSheet, SafeAreaView, ScrollView,
   TouchableOpacity, ActivityIndicator, Modal, TextInput,
-  KeyboardAvoidingView, Platform,
+  KeyboardAvoidingView, Platform, Alert,
 } from 'react-native';
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'expo-router';
@@ -109,10 +109,19 @@ function AddFollowUpModal({ visible, onClose, onSaved, userId }: AddFollowUpModa
 
   const handleSave = async () => {
     if (!title.trim()) return;
+    // Validate YYYY-MM-DD format
+    const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+    if (!dateRegex.test(dueDate.trim())) {
+      Alert.alert('日期格式錯誤', '請使用 YYYY-MM-DD 格式\n例如：2026-07-29');
+      return;
+    }
+    const due = new Date(`${dueDate.trim()}T09:00:00`); // local time, avoids UTC boundary issue
+    if (isNaN(due.getTime())) {
+      Alert.alert('日期無效', '請輸入正確日期，例如：2026-07-29');
+      return;
+    }
     setSaving(true);
     try {
-      const due = new Date(dueDate);
-      due.setHours(9, 0, 0, 0);
       await supabase.from('follow_ups').insert({
         user_id: userId,
         title: title.trim(),
@@ -122,6 +131,8 @@ function AddFollowUpModal({ visible, onClose, onSaved, userId }: AddFollowUpModa
       setTitle('');
       setDueDate(todayStr());
       onSaved();
+    } catch (e) {
+      Alert.alert('儲存失敗', e instanceof Error ? e.message : '請重試');
     } finally {
       setSaving(false);
     }

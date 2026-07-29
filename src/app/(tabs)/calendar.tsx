@@ -92,10 +92,18 @@ function AddFollowUpModal({ visible, onClose, onSaved, userId, clients }: AddMod
 
   const handleSave = async () => {
     if (!title.trim()) return;
+    const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+    if (!dateRegex.test(dueDate.trim())) {
+      Alert.alert('日期格式錯誤', '請使用 YYYY-MM-DD 格式\n例如：2026-07-29');
+      return;
+    }
+    const due = new Date(`${dueDate.trim()}T09:00:00`);
+    if (isNaN(due.getTime())) {
+      Alert.alert('日期無效', '請輸入正確日期');
+      return;
+    }
     setSaving(true);
     try {
-      const due = new Date(dueDate);
-      due.setHours(9, 0, 0, 0);
       const row: Record<string, unknown> = {
         user_id: userId,
         title: title.trim(),

@@ -140,7 +140,7 @@ export function useMultiInput(): UseMultiInputReturn {
       if (perm !== 'granted') throw new Error('需要相簿權限。請到設定 → 隱私 → 相片開啟。');
 
       const picked = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        mediaTypes: ['images'] as ImagePicker.MediaType[],
         allowsMultipleSelection: true,
         selectionLimit: 5,
         allowsEditing: false,
