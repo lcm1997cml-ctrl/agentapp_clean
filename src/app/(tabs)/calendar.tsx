@@ -4,6 +4,7 @@ import {
   KeyboardAvoidingView, Platform, Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import { useState, useEffect, useCallback } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '../../lib/supabase';
@@ -33,7 +34,8 @@ interface FollowUpWithClient extends FollowUp {
 // ── Helpers ───────────────────────────────────────────────────
 
 function todayStr(): string {
-  return new Date().toISOString().split('T')[0];
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
 
 function addDays(date: Date, n: number): Date {
@@ -42,8 +44,9 @@ function addDays(date: Date, n: number): Date {
   return d;
 }
 
+// Use LOCAL date parts to avoid UTC-offset shifting the displayed day
 function dateStr(d: Date): string {
-  return d.toISOString().split('T')[0];
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
 
 function weekDays(): Date[] {
@@ -87,24 +90,17 @@ interface AddModalProps {
 
 function AddFollowUpModal({ visible, onClose, onSaved, userId, clients }: AddModalProps) {
   const [title, setTitle] = useState('');
-  const [dueDate, setDueDate] = useState(todayStr());
+  const [dueDate, setDueDate] = useState(new Date());
+  const [showPicker, setShowPicker] = useState(false);
   const [selectedClientId, setSelectedClientId] = useState<string>('');
   const [saving, setSaving] = useState(false);
 
   const handleSave = async () => {
     if (!title.trim()) return;
-    const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
-    if (!dateRegex.test(dueDate.trim())) {
-      Alert.alert('日期格式錯誤', '請使用 YYYY-MM-DD 格式\n例如：2026-07-29');
-      return;
-    }
-    const due = new Date(`${dueDate.trim()}T09:00:00`);
-    if (isNaN(due.getTime())) {
-      Alert.alert('日期無效', '請輸入正確日期');
-      return;
-    }
     setSaving(true);
     try {
+      const due = new Date(dueDate);
+      due.setHours(9, 0, 0, 0);
       const row: Record<string, unknown> = {
         user_id: userId,
         title: title.trim(),
@@ -115,7 +111,8 @@ function AddFollowUpModal({ visible, onClose, onSaved, userId, clients }: AddMod
       const { error } = await supabase.from('follow_ups').insert(row);
       if (error) throw new Error(error.message);
       setTitle('');
-      setDueDate(todayStr());
+      setDueDate(new Date());
+      setShowPicker(false);
       setSelectedClientId('');
       onSaved();
     } catch (e) {
@@ -123,6 +120,10 @@ function AddFollowUpModal({ visible, onClose, onSaved, userId, clients }: AddMod
     } finally {
       setSaving(false);
     }
+  };
+
+  const onDateChange = (_: DateTimePickerEvent, selected?: Date) => {
+    if (selected) setDueDate(selected);
   };
 
   return (
@@ -144,15 +145,27 @@ function AddFollowUpModal({ visible, onClose, onSaved, userId, clients }: AddMod
             onChangeText={setTitle}
             multiline
           />
-          <Text style={mStyles.label}>日期 (YYYY-MM-DD)</Text>
-          <TextInput
-            style={mStyles.input}
-            placeholder={todayStr()}
-            placeholderTextColor={C.muted}
-            value={dueDate}
-            onChangeText={setDueDate}
-            keyboardType="numbers-and-punctuation"
-          />
+          <Text style={mStyles.label}>跟進日期</Text>
+          <TouchableOpacity
+            style={mStyles.dateBtn}
+            onPress={() => setShowPicker((v) => !v)}
+          >
+            <Ionicons name="calendar-outline" size={16} color={C.primary} />
+            <Text style={mStyles.dateBtnText}>
+              {dueDate.toLocaleDateString('zh-HK', {
+                year: 'numeric', month: 'long', day: 'numeric', weekday: 'short',
+              })}
+            </Text>
+          </TouchableOpacity>
+          {showPicker && (
+            <DateTimePicker
+              value={dueDate}
+              mode="date"
+              display="inline"
+              onChange={onDateChange}
+              accentColor={C.primary}
+            />
+          )}
           {clients.length > 0 && (
             <>
               <Text style={mStyles.label}>客戶（選填）</Text>
@@ -217,6 +230,12 @@ const mStyles = StyleSheet.create({
     padding: 12, fontSize: 14, color: C.ink,
     backgroundColor: C.paper, marginBottom: 14,
   },
+  dateBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    borderWidth: 1, borderColor: C.border, borderRadius: 10,
+    padding: 12, backgroundColor: C.paper, marginBottom: 14,
+  },
+  dateBtnText: { fontSize: 14, color: C.ink, flex: 1 },
   clientScroll: { marginBottom: 16 },
   clientChip: {
     marginRight: 8, paddingHorizontal: 12, paddingVertical: 7,
@@ -306,10 +325,10 @@ export default function CalendarScreen() {
     setFollowUps((prev) => prev.filter((f) => f.id !== id));
   };
 
-  // Group follow-ups by date string
+  // Group follow-ups by LOCAL date string (avoid UTC timezone shift)
   const byDate: Record<string, FollowUpWithClient[]> = {};
   followUps.forEach((f) => {
-    const key = f.due_at.split('T')[0];
+    const key = dateStr(new Date(f.due_at));
     if (!byDate[key]) byDate[key] = [];
     byDate[key].push(f);
   });

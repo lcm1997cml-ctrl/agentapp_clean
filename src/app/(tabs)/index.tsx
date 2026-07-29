@@ -4,6 +4,7 @@ import {
   KeyboardAvoidingView, Platform, Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -37,7 +38,8 @@ function greeting(): string {
 }
 
 function todayStr(): string {
-  return new Date().toISOString().split('T')[0];
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 }
 
 function weekStart(): string {
@@ -105,24 +107,16 @@ interface AddFollowUpModalProps {
 
 function AddFollowUpModal({ visible, onClose, onSaved, userId }: AddFollowUpModalProps) {
   const [title, setTitle] = useState('');
-  const [dueDate, setDueDate] = useState(todayStr());
+  const [dueDate, setDueDate] = useState(new Date());
+  const [showPicker, setShowPicker] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const handleSave = async () => {
     if (!title.trim()) return;
-    // Validate YYYY-MM-DD format
-    const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
-    if (!dateRegex.test(dueDate.trim())) {
-      Alert.alert('日期格式錯誤', '請使用 YYYY-MM-DD 格式\n例如：2026-07-29');
-      return;
-    }
-    const due = new Date(`${dueDate.trim()}T09:00:00`); // local time, avoids UTC boundary issue
-    if (isNaN(due.getTime())) {
-      Alert.alert('日期無效', '請輸入正確日期，例如：2026-07-29');
-      return;
-    }
     setSaving(true);
     try {
+      const due = new Date(dueDate);
+      due.setHours(9, 0, 0, 0);
       const { error } = await supabase.from('follow_ups').insert({
         user_id: userId,
         title: title.trim(),
@@ -131,13 +125,18 @@ function AddFollowUpModal({ visible, onClose, onSaved, userId }: AddFollowUpModa
       });
       if (error) throw new Error(error.message);
       setTitle('');
-      setDueDate(todayStr());
+      setDueDate(new Date());
+      setShowPicker(false);
       onSaved();
     } catch (e) {
       Alert.alert('儲存失敗', e instanceof Error ? e.message : '請重試');
     } finally {
       setSaving(false);
     }
+  };
+
+  const onDateChange = (_: DateTimePickerEvent, selected?: Date) => {
+    if (selected) setDueDate(selected);
   };
 
   return (
@@ -160,14 +159,26 @@ function AddFollowUpModal({ visible, onClose, onSaved, userId }: AddFollowUpModa
             multiline
           />
           <Text style={styles.modalLabel}>跟進日期</Text>
-          <TextInput
-            style={styles.modalInput}
-            placeholder="YYYY-MM-DD"
-            placeholderTextColor={C.muted}
-            value={dueDate}
-            onChangeText={setDueDate}
-            keyboardType="numbers-and-punctuation"
-          />
+          <TouchableOpacity
+            style={styles.datePickerBtn}
+            onPress={() => setShowPicker((v) => !v)}
+          >
+            <Ionicons name="calendar-outline" size={16} color={C.primary} />
+            <Text style={styles.datePickerText}>
+              {dueDate.toLocaleDateString('zh-HK', {
+                year: 'numeric', month: 'long', day: 'numeric', weekday: 'short',
+              })}
+            </Text>
+          </TouchableOpacity>
+          {showPicker && (
+            <DateTimePicker
+              value={dueDate}
+              mode="date"
+              display="inline"
+              onChange={onDateChange}
+              accentColor={C.primary}
+            />
+          )}
           <View style={styles.modalActions}>
             <TouchableOpacity style={styles.cancelBtn} onPress={onClose}>
               <Text style={styles.cancelBtnText}>取消</Text>
@@ -659,6 +670,12 @@ const styles = StyleSheet.create({
     padding: 12, fontSize: 15, color: C.ink,
     backgroundColor: C.paper, marginBottom: 14,
   },
+  datePickerBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    borderWidth: 1, borderColor: C.border, borderRadius: 10,
+    padding: 12, backgroundColor: C.paper, marginBottom: 14,
+  },
+  datePickerText: { fontSize: 15, color: C.ink, flex: 1 },
   modalActions: { flexDirection: 'row', gap: 10, marginTop: 4 },
   cancelBtn: {
     flex: 1, borderWidth: 1, borderColor: C.border, borderRadius: 10,
