@@ -231,7 +231,7 @@ function coerceStructuredFields(
   const f: StructuredFields = {};
 
   const VALID_MARITAL = new Set(['single', 'married', 'divorced', 'widowed']);
-  const VALID_INTENT = new Set(['buy', 'rent', 'invest', 'sell']);
+  const VALID_INTENT = new Set(['buy', 'rent', 'invest', 'sell', 'undecided']);
   const VALID_STAGE = new Set(['new', 'contacted', 'qualified', 'viewing', 'offer', 'closed', 'lost']);
   const VALID_MORTGAGE = new Set(['pre_approved', 'not_started', 'in_progress', 'not_needed']);
   const VALID_PROP = new Set(['residential', 'commercial', 'industrial', 'car_park', 'any']);
@@ -328,16 +328,24 @@ export function buildClientUpdateFromAI(
     }
   }
 
-  // 2. Override with high/medium new_facts
+  // Fields with DB CHECK constraints — must only use structured_fields values (already validated).
+  // Raw new_facts / changed_facts values are unvalidated GPT strings (may be Chinese or invalid).
+  const ENUM_CONSTRAINED = new Set([
+    'intent', 'marital_status', 'stage', 'mortgage_status', 'property_type',
+  ]);
+
+  // 2. Override with high/medium new_facts (skip enum-constrained fields)
   for (const fact of aiOutput.new_facts ?? []) {
     if (fact.confidence === 'low') continue;
+    if (ENUM_CONSTRAINED.has(fact.field)) continue;
     if (CLIENT_DIRECT_FIELDS.includes(fact.field)) {
       update[fact.field] = fact.value;
     }
   }
 
-  // 3. Apply changed_facts (always apply — user confirmed via conversation)
+  // 3. Apply changed_facts (skip enum-constrained fields)
   for (const cf of aiOutput.changed_facts ?? []) {
+    if (ENUM_CONSTRAINED.has(cf.field)) continue;
     if (CLIENT_DIRECT_FIELDS.includes(cf.field)) {
       update[cf.field] = cf.new_value;
     }
