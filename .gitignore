@@ -4,3 +4,17 @@
 
 expo-env.d.ts
 # @end expo-cli
+# Dependencies
+node_modules/
+.expo/
+dist/
+web-build/
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# OS
+.DS_Store
+*.pem
