@@ -204,7 +204,7 @@ export async function chatCompletionWithVision(
     type: 'image_url',
     image_url: {
       url: `data:${img.type};base64,${img.base64}`,
-      detail: 'high',
+      detail: 'auto', // 'high' uses more tokens; 'auto' lets the model decide
     },
   }));
 

@@ -56,6 +56,18 @@ interface RequestBody {
 // ── Handler ───────────────────────────────────────────────────
 
 serve(async (req: Request) => {
+  // Top-level error catcher — ensures we always return a JSON error body
+  // (uncaught errors in Deno edge functions become opaque 500s with empty body)
+  try {
+    return await handleRequest(req);
+  } catch (e) {
+    const msg = (e as Error)?.message ?? 'Unknown server error';
+    console.error('[process-recording] UNCAUGHT:', msg, e);
+    return fail(`Internal error: ${msg}`, 500);
+  }
+});
+
+async function handleRequest(req: Request): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return fail('Method not allowed', 405);
 
@@ -304,4 +316,4 @@ serve(async (req: Request) => {
     ai_output: aiOutput,
     parse_warnings: parseErrors.length > 0 ? parseErrors : undefined,
   });
-});
+}
