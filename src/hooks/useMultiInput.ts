@@ -243,7 +243,21 @@ export function useMultiInput(): UseMultiInputReturn {
         { body },
       );
 
-      if (fnErr) throw new Error(`AI分析失敗：${fnErr.message}`);
+      if (fnErr) {
+        // fnErr.message is always generic "non-2xx status code".
+        // Extract the actual error from the Edge Function response body.
+        let detail = fnErr.message;
+        try {
+          const ctx = (fnErr as unknown as { context?: Response }).context;
+          if (ctx) {
+            const bodyJson = await ctx.clone().json();
+            if (bodyJson?.error) detail = bodyJson.error;
+          }
+        } catch {
+          // ignore parse errors — use generic message
+        }
+        throw new Error(`AI分析失敗：${detail}`);
+      }
       if (!data) throw new Error('AI無回應，請重試');
 
       setResult(data);

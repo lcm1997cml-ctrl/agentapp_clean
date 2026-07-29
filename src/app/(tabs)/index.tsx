@@ -1,8 +1,9 @@
 import {
-  View, Text, StyleSheet, SafeAreaView, ScrollView,
+  View, Text, StyleSheet, ScrollView,
   TouchableOpacity, ActivityIndicator, Modal, TextInput,
   KeyboardAvoidingView, Platform, Alert,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -122,12 +123,13 @@ function AddFollowUpModal({ visible, onClose, onSaved, userId }: AddFollowUpModa
     }
     setSaving(true);
     try {
-      await supabase.from('follow_ups').insert({
+      const { error } = await supabase.from('follow_ups').insert({
         user_id: userId,
         title: title.trim(),
         due_at: due.toISOString(),
         is_completed: false,
       });
+      if (error) throw new Error(error.message);
       setTitle('');
       setDueDate(todayStr());
       onSaved();
